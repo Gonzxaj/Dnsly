@@ -111,6 +111,7 @@ pub struct Engine {
     oks: u32,
     backoff_step: u32,
     generation: u64,
+    urgent_probe_pending: bool,
 }
 
 impl Engine {
@@ -127,6 +128,7 @@ impl Engine {
             oks: 0,
             backoff_step: 0,
             generation: 0,
+            urgent_probe_pending: false,
         })
     }
 
@@ -164,12 +166,17 @@ impl Engine {
             Event::Network { available } => self.on_network(available, &mut out),
             Event::ProbeDone { generation, ok } => {
                 if generation == self.generation && self.network && self.probing() {
+                    self.urgent_probe_pending = false;
                     self.on_probe(ok, &mut out);
                 }
             }
             Event::QueryTimeout => {
                 // Only accelerate the first failure; once failing, retry pacing applies.
-                if self.state == State::DnsActive && self.fails == 0 && self.network {
+                if self.state == State::DnsActive
+                    && self.fails == 0
+                    && self.network
+                    && !self.urgent_probe_pending
+                {
                     self.schedule(0, &mut out);
                 }
             }
@@ -291,6 +298,7 @@ impl Engine {
     }
 
     fn schedule(&mut self, delay_ms: u64, out: &mut Vec<Action>) {
+        self.urgent_probe_pending = delay_ms == 0;
         self.generation += 1;
         out.push(Action::ScheduleProbe {
             delay_ms,
@@ -299,6 +307,7 @@ impl Engine {
     }
 
     fn cancel(&mut self, out: &mut Vec<Action>) {
+        self.urgent_probe_pending = false;
         self.generation += 1; // invalidates in-flight results
         out.push(Action::CancelProbe);
     }
@@ -461,9 +470,21 @@ mod tests {
     #[test]
     fn backoff_does_not_overflow() {
         let mut e = checking();
-        e.state = ServerUnavailable;
-        e.backoff_step = 200;
-        assert_eq!(e.backoff(), 900_000);
+        for _ in 0..3 {
+            probe(&mut e, false);
+        }
+        assert_eq!(e.state(), ServerUnavailable);
+        for _ in 0..64 {
+            probe(&mut e, false);
+        }
+        let actions = probe(&mut e, false);
+        assert!(matches!(
+            actions.as_slice(),
+            [ScheduleProbe {
+                delay_ms: 900_000,
+                ..
+            }]
+        ));
     }
 
     #[test]
@@ -586,6 +607,9 @@ mod tests {
     #[test]
     fn query_timeout_triggers_immediate_probe_once() {
         let mut e = active();
+        assert_eq!(e.handle(Event::QueryTimeout), vec![sched(0, e.generation)]);
+        assert_eq!(e.handle(Event::QueryTimeout), vec![]); // urgent probe pending
+        probe(&mut e, true);
         assert_eq!(e.handle(Event::QueryTimeout), vec![sched(0, e.generation)]);
         probe(&mut e, false);
         assert_eq!(e.handle(Event::QueryTimeout), vec![]); // already failing

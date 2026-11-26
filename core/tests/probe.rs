@@ -89,6 +89,22 @@ fn udp_skips_stray_packet_with_wrong_id() {
 }
 
 #[test]
+fn udp_retries_when_first_query_is_unanswered() {
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let mut buf = [0u8; 512];
+        sock.recv_from(&mut buf).unwrap();
+        let (n, peer) = sock.recv_from(&mut buf).unwrap();
+        sock.send_to(&reply(&buf[..n], 0), peer).unwrap();
+    });
+
+    assert!(probe(&cfg(port, Protocol::Udp)).is_ok());
+    server.join().unwrap();
+}
+
+#[test]
 fn udp_silent_server_times_out_within_budget() {
     let port = udp_server(|_| vec![]);
     let start = Instant::now();

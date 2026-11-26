@@ -1,5 +1,8 @@
 //! Minimal DNS wire format: build an A query and check that a response answers it.
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+
 pub const RCODE_NOERROR: u8 = 0;
 pub const RCODE_NXDOMAIN: u8 = 3;
 
@@ -74,6 +77,11 @@ pub fn validate_response(query: &[u8], resp: &[u8]) -> Result<u8, DnsError> {
         rc @ (RCODE_NOERROR | RCODE_NXDOMAIN) => Ok(rc),
         rc => Err(DnsError::Rcode(rc)),
     }
+}
+
+/// Unpredictable query ID from std's per-process random hash keys (no `rand` dependency).
+pub(crate) fn random_id() -> u16 {
+    RandomState::new().build_hasher().finish() as u16
 }
 
 #[cfg(test)]

@@ -117,7 +117,7 @@ fn run(
     stop: &AtomicBool,
 ) {
     let mut pending: HashMap<u16, Pending> = HashMap::new();
-    let mut next_id = crate::probe::random_id();
+    let mut next_id = crate::dns::random_id();
     // TUN packets are bounded by the interface MTU (1500); upstream replies can be large.
     let mut tun_buf = vec![0u8; 2048];
     let mut up_buf = vec![0u8; 65535];

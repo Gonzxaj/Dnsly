@@ -331,6 +331,9 @@ object EngineDriver {
         } catch (e: Exception) {
             ProbeResult.Failed(e.message ?: "probe failed")
         }
+        if (result is ProbeResult.Failed) {
+            Log.d(TAG, "DNS health check failed: ${result.reason}")
+        }
         _probeStats.update { s ->
             s.copy(
                 lastCheckAtMs = System.currentTimeMillis(),

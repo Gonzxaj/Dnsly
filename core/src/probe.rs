@@ -1,11 +1,9 @@
 //! Active DNS health probe: sends a real query and validates the answer.
 //! Blocking, std-only. Callers run it on a background thread.
 
-use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -95,7 +93,7 @@ pub fn probe(cfg: &ProbeConfig) -> Result<ProbeOk, ProbeError> {
     let start = Instant::now();
     let deadline = start + cfg.timeout;
     let addr = resolve_cached(&cfg.server, cfg.port)?;
-    let query = dns::build_query(random_id(), &cfg.test_domain).map_err(ProbeError::Dns)?;
+    let query = dns::build_query(dns::random_id(), &cfg.test_domain).map_err(ProbeError::Dns)?;
     let rcode = match cfg.protocol {
         Protocol::Udp => probe_udp(addr, &query, deadline),
         Protocol::Tcp => probe_tcp(addr, &query, deadline),
@@ -115,15 +113,25 @@ pub fn probe(cfg: &ProbeConfig) -> Result<ProbeOk, ProbeError> {
 
 fn probe_udp(addr: SocketAddr, query: &[u8], deadline: Instant) -> Result<u8, ProbeError> {
     let bind: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0"
+        (Ipv4Addr::UNSPECIFIED, 0).into()
     } else {
-        "[::]:0"
-    }
-    .parse()
-    .unwrap();
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    };
     let sock = UdpSocket::bind(bind)?;
-    sock.connect(addr)?; // connected: ICMP unreachable surfaces as ConnectionRefused
+    sock.connect(addr)?;
+    let first_deadline = Instant::now() + remaining(deadline)? / 2;
     sock.send(query)?;
+    match receive_udp(&sock, query, first_deadline) {
+        Err(ProbeError::Timeout) => {
+            remaining(deadline)?;
+            sock.send(query)?;
+            receive_udp(&sock, query, deadline)
+        }
+        result => result,
+    }
+}
+
+fn receive_udp(sock: &UdpSocket, query: &[u8], deadline: Instant) -> Result<u8, ProbeError> {
     let mut buf = [0u8; 1500];
     loop {
         sock.set_read_timeout(Some(remaining(deadline)?))?;
@@ -157,11 +165,6 @@ fn remaining(deadline: Instant) -> Result<Duration, ProbeError> {
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or(ProbeError::Timeout)
-}
-
-/// Unpredictable query ID from std's per-process random hash keys (no `rand` dependency).
-pub(crate) fn random_id() -> u16 {
-    RandomState::new().build_hasher().finish() as u16
 }
 
 #[cfg(test)]
