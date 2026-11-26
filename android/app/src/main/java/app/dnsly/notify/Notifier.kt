@@ -5,11 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.Icon
-import app.dnsly.MainActivity
 import app.dnsly.R
-import app.dnsly.service.DnslyVpnService
+
+internal interface NotificationContentIntent {
+    fun openAppFromNotification(): PendingIntent
+}
 
 /** Notification channels and builders. Channels are created once, lazily, on first engine start. */
 object Notifier {
@@ -29,12 +30,7 @@ object Notifier {
     }
 
     /** Ongoing notification the foreground VPN service must show. */
-    fun vpnNotification(ctx: Context): Notification {
-        val stop = PendingIntent.getService(
-            ctx, 0,
-            Intent(ctx, DnslyVpnService::class.java).setAction(DnslyVpnService.ACTION_DISABLE),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+    fun vpnNotification(ctx: Context, stop: PendingIntent): Notification {
         val action = Notification.Action.Builder(
             Icon.createWithResource(ctx, R.drawable.ic_stat_dnsly), "Detener", stop,
         ).build()
@@ -55,11 +51,10 @@ object Notifier {
     }
 
     private fun base(ctx: Context, channel: String): Notification.Builder {
-        val open = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
-        )
+        val app = ctx.applicationContext
+        check(app is NotificationContentIntent) { "Application must implement NotificationContentIntent" }
         return Notification.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat_dnsly)
-            .setContentIntent(open)
+            .setContentIntent(app.openAppFromNotification())
     }
 }

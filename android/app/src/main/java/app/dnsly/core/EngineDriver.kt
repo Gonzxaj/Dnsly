@@ -1,7 +1,6 @@
 package app.dnsly.core
 
 import android.content.Context
-import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import app.dnsly.data.AutomationPrefs
@@ -9,14 +8,11 @@ import app.dnsly.data.LocationPrefs
 import app.dnsly.data.ServerConfig
 import app.dnsly.data.ServerPrefs
 import app.dnsly.data.effectiveInside
-import app.dnsly.data.history.HistoryStore
-import app.dnsly.data.history.historyForTransition
 import app.dnsly.debugLog
 import app.dnsly.geo.GeofenceManager
 import app.dnsly.geo.LocationAccess
 import app.dnsly.net.NetworkMonitor
 import app.dnsly.notify.Notifier
-import app.dnsly.service.DnslyVpnService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -111,7 +107,6 @@ object EngineDriver {
         val ctx = context.applicationContext
         app = ctx
         Notifier.ensureChannels(ctx)
-        HistoryStore.ensure(ctx)
         serverConfig = ServerPrefs.load(ctx)
         _autoReactivate.value = AutomationPrefs.autoReactivate(ctx)
         val on = AutomationPrefs.enabled(ctx)
@@ -138,7 +133,7 @@ object EngineDriver {
     }
 
     /** Re-reads the location prefs, updates the geo flows and feeds the engine the effective fact. */
-    fun refreshGeo(context: Context) {
+    private fun refreshGeo(context: Context) {
         ensure(context)
         val ctx = app ?: return
         val cfg = LocationPrefs.load(ctx)
@@ -218,7 +213,7 @@ object EngineDriver {
     fun onVpnFailed() = postEvent(EV_VPN_FAILED)
 
     /** Passive signal from the forwarder; throttled, the engine ignores it unless DNS is active. */
-    fun onQueryTimeout() {
+    private fun onQueryTimeout() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastQueryTimeout.getAndSet(now) < QUERY_TIMEOUT_MIN_MS) return
         postEvent(EV_QUERY_TIMEOUT)
@@ -285,9 +280,8 @@ object EngineDriver {
     }
 
     private fun startVpn() {
-        val ctx = app ?: return
         try {
-            ctx.startForegroundService(Intent(ctx, DnslyVpnService::class.java))
+            vpnControl().startVpn()
         } catch (e: Exception) {
             Log.w(TAG, "startForegroundService failed", e)
             // Background-start restriction or missing consent: the engine decides (VPN_ERROR).
@@ -296,15 +290,17 @@ object EngineDriver {
     }
 
     private fun stopVpn() {
-        val ctx = app ?: return
         try {
-            // A bound VpnService ignores stopService() until the system unbinds, which only
-            // happens after the TUN fd closes: the service must close it itself (ACTION_STOP).
-            ctx.startService(Intent(ctx, DnslyVpnService::class.java).setAction(DnslyVpnService.ACTION_STOP))
+            vpnControl().stopVpn()
         } catch (e: Exception) {
-            Log.w(TAG, "ACTION_STOP startService failed, falling back to stopService", e)
-            ctx.stopService(Intent(ctx, DnslyVpnService::class.java))
+            Log.w(TAG, "VPN shutdown failed", e)
         }
+    }
+
+    private fun vpnControl(): VpnControl {
+        val ctx = checkNotNull(app) { "EngineDriver.ensure() has not run" }
+        check(ctx is VpnControl) { "Application must implement VpnControl" }
+        return ctx
     }
 
     private fun scheduleProbe(action: EngineAction.ScheduleProbe) {
@@ -348,7 +344,7 @@ object EngineDriver {
 
     private fun onStateChanged(previous: EngineState, now: EngineState) {
         val ctx = app ?: return
-        historyForTransition(previous, now)?.let { HistoryStore.record(it.kind, it.detail) }
+        recordHistoryTransition(ctx, previous, now)
         when (now) {
             EngineState.ServerUnavailable ->
                 Notifier.postEvent(ctx, "Servidor DNS no disponible", "Dnsly usa el DNS de la red y sigue reintentando.")

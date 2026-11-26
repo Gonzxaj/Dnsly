@@ -7,13 +7,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 /**
- * Persistent history (ARCHITECTURE §4, Room). [ensure] is idempotent and cheap; call it before
- * [events]. Writes are fire-and-forget on an IO scope: a lost entry is better than blocking
- * the engine thread.
+ * Persistent history (ARCHITECTURE §4, Room). Writes are fire-and-forget on an IO scope:
+ * a lost entry is better than blocking the engine thread.
  */
 object HistoryStore {
     private const val RETENTION_MS = 90L * 24 * 60 * 60 * 1000
@@ -26,24 +24,18 @@ object HistoryStore {
     private val insertsSincePurge = AtomicInteger(0)
 
     @Synchronized
-    fun ensure(context: Context) {
-        if (db == null) {
-            db = Room.databaseBuilder(
-                context.applicationContext,
-                AppDatabase::class.java,
-                "dnsly.db",
-            ).build()
-        }
-    }
+    private fun database(context: Context): AppDatabase =
+        db ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "dnsly.db")
+            .build().also { db = it }
 
-    /** Newest first. Empty flow if [ensure] has not run yet. */
-    fun events(): Flow<List<HistoryEntry>> = db?.history()?.recent(MAX_ENTRIES) ?: flowOf(emptyList())
+    /** Newest first. */
+    fun events(context: Context): Flow<List<HistoryEntry>> = database(context).history().recent(MAX_ENTRIES)
 
-    fun record(kind: String, detail: String) {
-        val d = db ?: return
+    internal fun record(context: Context, record: HistoryRecord) {
+        val d = database(context)
         scope.launch {
             val dao = d.history()
-            dao.insert(HistoryEntry(timestampMs = System.currentTimeMillis(), kind = kind, detail = detail))
+            dao.insert(HistoryEntry(timestampMs = System.currentTimeMillis(), kind = record.kind, detail = record.detail))
             if (insertsSincePurge.incrementAndGet() >= PURGE_EVERY) {
                 insertsSincePurge.set(0)
                 dao.deleteOlderThan(System.currentTimeMillis() - RETENTION_MS)

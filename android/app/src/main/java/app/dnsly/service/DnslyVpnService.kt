@@ -1,10 +1,12 @@
 package app.dnsly.service
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.util.Log
+import app.dnsly.core.AutomationDisableReceiver
 import app.dnsly.core.EngineDriver
 import app.dnsly.core.NativeCore
 import app.dnsly.data.ServerPrefs
@@ -42,12 +44,6 @@ class DnslyVpnService : VpnService() {
          */
         const val ACTION_STOP = "app.dnsly.action.STOP_VPN"
 
-        /**
-         * "Detener" action of the VPN notification: turns the automation off through the engine
-         * (persisted), which then emits StopVpn → ACTION_STOP for a clean teardown.
-         */
-        const val ACTION_DISABLE = "app.dnsly.action.DISABLE"
-
         // Virtual addresses; the DNS ones must match DNS_V4 / DNS_V6 in core/src/forwarder.rs.
         private const val CLIENT_V4 = "10.111.222.2"
         private const val DNS_V4 = "10.111.222.1"
@@ -69,10 +65,6 @@ class DnslyVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_DISABLE) {
-            EngineDriver.setEnabled(false)
-            return START_STICKY
-        }
         if (intent?.action == ACTION_STOP) {
             debugLog(TAG, "service ACTION_STOP")
             worker.execute { shutdown(VpnStatus.Stopped) }
@@ -80,14 +72,20 @@ class DnslyVpnService : VpnService() {
         }
         debugLog(TAG, "service onStartCommand wanted=${EngineDriver.vpnWanted()}")
         // Must happen promptly after startForegroundService; the system kills the app otherwise.
+        val stop = PendingIntent.getBroadcast(
+            this, 0,
+            Intent(this, AutomationDisableReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = Notifier.vpnNotification(this, stop)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
-                Notifier.vpnNotification(this),
+                notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
         } else {
-            startForeground(NOTIFICATION_ID, Notifier.vpnNotification(this))
+            startForeground(NOTIFICATION_ID, notification)
         }
         worker.execute {
             when {

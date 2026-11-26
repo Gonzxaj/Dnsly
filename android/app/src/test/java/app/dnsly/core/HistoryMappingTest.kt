@@ -1,8 +1,6 @@
-package app.dnsly.data
+package app.dnsly.core
 
-import app.dnsly.core.EngineState
 import app.dnsly.data.history.HistoryKind
-import app.dnsly.data.history.historyForTransition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

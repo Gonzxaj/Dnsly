@@ -37,7 +37,7 @@ private val dateTimeFormat = DateTimeFormatter.ofPattern("dd/MM HH:mm")
 fun HistoryScreen() {
     val ctx = LocalContext.current
     // Collected here, not at the root: inserts only recompose this tab.
-    val entries by remember { HistoryStore.ensure(ctx); HistoryStore.events() }
+    val entries by remember(ctx) { HistoryStore.events(ctx) }
         .collectAsState(emptyList())
     var range by rememberSaveable { mutableIntStateOf(0) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,23 +1,20 @@
-package app.dnsly.data.history
+package app.dnsly.core
 
-import app.dnsly.core.EngineState
+import android.content.Context
+import app.dnsly.data.history.HistoryKind
+import app.dnsly.data.history.HistoryRecord
+import app.dnsly.data.history.HistoryStore
 
-/** Values stored in [HistoryEntry.kind]; the UI maps them to its own event kinds. */
-object HistoryKind {
-    const val SERVER_DOWN = "server_down"
-    const val SERVER_BACK = "server_back"
-    const val ENTER_AREA = "enter_area"
-    const val LEAVE_AREA = "leave_area"
-    const val VPN_ERROR = "vpn_error"
+internal fun recordHistoryTransition(context: Context, previous: EngineState, current: EngineState) {
+    val record = historyForTransition(previous, current) ?: return
+    HistoryStore.record(context, record)
 }
-
-data class HistoryRecord(val kind: String, val detail: String)
 
 /**
  * Maps an engine state transition to a history record (PLAN §5, Historial), or null when the
  * transition is not user-relevant (e.g. entering `CheckingServer`). Pure: unit-testable.
  */
-fun historyForTransition(previous: EngineState, current: EngineState): HistoryRecord? = when {
+internal fun historyForTransition(previous: EngineState, current: EngineState): HistoryRecord? = when {
     // Routine DNS on/off transitions are not recorded: the point of the app is that the DNS
     // activates by itself, so only anomalies and area changes are worth keeping.
     current == EngineState.ServerUnavailable ->

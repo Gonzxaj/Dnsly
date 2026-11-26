@@ -4,10 +4,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import app.dnsly.core.EngineDriver
 import app.dnsly.debugLog
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
+
+internal interface GeofenceTransitionListener {
+    fun onGeofenceTransition(inside: Boolean)
+}
 
 /** Receives ENTER/EXIT transitions (and the initial trigger) and feeds them to the engine. */
 class GeofenceReceiver : BroadcastReceiver() {
@@ -35,7 +38,9 @@ class GeofenceReceiver : BroadcastReceiver() {
         debugLog(TAG) {
             "geofence transition=$inside at=${loc?.latitude},${loc?.longitude} acc=${loc?.accuracy}"
         }
-        EngineDriver.onGeofenceInside(context, inside)
+        val app = context.applicationContext
+        check(app is GeofenceTransitionListener) { "Application must implement GeofenceTransitionListener" }
+        app.onGeofenceTransition(inside)
     }
 
     private companion object {
