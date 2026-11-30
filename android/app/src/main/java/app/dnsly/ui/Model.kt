@@ -7,6 +7,8 @@ import app.dnsly.data.ServerConfig
 /** Mirrors the core engine's states (core/src/engine.rs). */
 enum class DnsState(val title: String, val subtitle: String, val color: Color, val icon: ImageVector) {
     DnsActive("DNS ACTIVO", "Todo funcionando correctamente", Palette.green, Ic.ShieldCheck),
+    WaitingForNetwork("SIN RED", "Esperando Wi-Fi o datos móviles", Palette.gray, Ic.Refresh),
+    WaitingForWifi("SIN WI-FI", "Esperando una conexión Wi-Fi", Palette.gray, Ic.Refresh),
     CheckingServer("VERIFICANDO", "Probando el servidor DNS", Palette.blue, Ic.Refresh),
     ServerUnavailable("SERVIDOR CAÍDO", "Usando el DNS de la red · reintentando", Palette.orange, Ic.Alert),
     OutsideGeofence("FUERA DEL ÁREA", "Usando el DNS de la red", Palette.gray, Ic.MapPin),

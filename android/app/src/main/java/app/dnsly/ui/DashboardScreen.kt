@@ -44,6 +44,8 @@ fun DashboardScreen(s: DashboardState, onOpenServer: () -> Unit) {
             )
             val (value, color, caption) = when {
                 s.state == DnsState.Disabled || s.state == DnsState.OutsideGeofence -> Triple("—", Palette.gray, "Sin comprobar")
+                s.state == DnsState.WaitingForWifi -> Triple("—", Palette.gray, "Esperando Wi-Fi")
+                s.state == DnsState.WaitingForNetwork -> Triple("—", Palette.gray, "Esperando conexión")
                 s.state == DnsState.CheckingServer -> Triple("Probando", Palette.blue, "Consultando…")
                 s.serverUp -> Triple("Disponible", Palette.green, "Responde OK")
                 else -> Triple("Caído", Palette.orange, "No responde")

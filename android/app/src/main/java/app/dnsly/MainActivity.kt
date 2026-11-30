@@ -36,5 +36,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Covers permission changes made in Settings and re-registers the geofence.
         EngineDriver.syncGeo(this)
+        EngineDriver.onAppResumed()
     }
 }

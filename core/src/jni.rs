@@ -264,6 +264,7 @@ fn encode_state(state: State) -> &'static str {
     match state {
         State::Disabled => "disabled",
         State::OutsideGeofence => "outside_geofence",
+        State::WaitingForWifi => "waiting_for_wifi",
         State::CheckingServer => "checking_server",
         State::DnsActive => "dns_active",
         State::ServerUnavailable => "server_unavailable",
@@ -405,6 +406,7 @@ mod tests {
         for (state, name) in [
             (State::Disabled, "disabled"),
             (State::OutsideGeofence, "outside_geofence"),
+            (State::WaitingForWifi, "waiting_for_wifi"),
             (State::CheckingServer, "checking_server"),
             (State::DnsActive, "dns_active"),
             (State::ServerUnavailable, "server_unavailable"),

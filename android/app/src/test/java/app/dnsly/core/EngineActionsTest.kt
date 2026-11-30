@@ -38,6 +38,7 @@ class EngineActionsTest {
     @Test
     fun parsesStates() {
         assertEquals(EngineState.DnsActive, EngineActions.parseState("dns_active"))
+        assertEquals(EngineState.WaitingForWifi, EngineActions.parseState("waiting_for_wifi"))
         assertEquals(EngineState.ServerUnavailable, EngineActions.parseState("server_unavailable"))
         assertEquals(EngineState.Disabled, EngineActions.parseState("disabled"))
         assertThrows(IllegalStateException::class.java) { EngineActions.parseState("nope") }

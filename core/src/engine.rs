@@ -7,6 +7,7 @@
 pub enum State {
     Disabled,
     OutsideGeofence,
+    WaitingForWifi,
     CheckingServer,
     DnsActive,
     /// Inside the area, server down, probing with backoff until it recovers.
@@ -200,6 +201,8 @@ impl Engine {
             State::OutsideGeofence
         } else if self.vpn_error {
             State::VpnError
+        } else if !self.network {
+            State::WaitingForWifi
         } else if self.probing() {
             return;
         } else {
@@ -208,31 +211,29 @@ impl Engine {
         if target == self.state {
             return;
         }
+        let was_probing = self.probing();
         self.transition(target, out);
         if target == State::CheckingServer {
             self.fails = 0;
             self.oks = 0;
-            if self.network {
-                self.schedule(0, out);
-            }
-        } else {
+            self.backoff_step = 0;
+            self.schedule(0, out);
+        } else if target != State::WaitingForWifi || was_probing {
             self.cancel(out);
         }
     }
 
     fn on_network(&mut self, available: bool, out: &mut Vec<Action>) {
         self.network = available;
-        if !self.probing() {
-            return;
-        }
-        if available {
-            // New network (e.g. back on home Wi-Fi): old failures are meaningless.
+        if available && self.probing() {
+            // A different Wi-Fi network must pass its own check before it carries DNS.
+            self.transition(State::CheckingServer, out);
             self.fails = 0;
             self.oks = 0;
             self.backoff_step = 0;
             self.schedule(0, out);
         } else {
-            self.cancel(out);
+            self.evaluate(out);
         }
     }
 
@@ -556,27 +557,37 @@ mod tests {
     }
 
     #[test]
-    fn network_loss_pauses_without_counting_failures() {
+    fn wifi_loss_stops_vpn_and_reconnect_requires_a_fresh_success() {
         let mut e = active();
         probe(&mut e, false);
-        let g = e.generation;
+        let old_generation = e.generation;
         assert_eq!(
             e.handle(Event::Network { available: false }),
-            vec![CancelProbe]
+            vec![StopVpn, CancelProbe]
         );
-        // A probe that was in flight when the network dropped must not count.
-        assert_eq!(
-            e.handle(Event::ProbeDone {
-                generation: g,
-                ok: false
-            }),
-            vec![]
-        );
-        assert_eq!(e.state(), DnsActive);
+        assert_eq!(e.state(), WaitingForWifi);
 
         let acts = e.handle(Event::Network { available: true });
         assert_eq!(acts, vec![sched(0, e.generation)]);
-        assert_eq!(e.fails, 0);
+        assert_eq!(e.state(), CheckingServer);
+        assert_eq!(
+            e.handle(Event::ProbeDone {
+                generation: old_generation,
+                ok: true,
+            }),
+            vec![]
+        );
+        assert_eq!(probe(&mut e, false), vec![sched(2_000, e.generation)]);
+        assert_eq!(e.state(), CheckingServer);
+        assert_eq!(probe(&mut e, true)[0], StartVpn);
+    }
+
+    #[test]
+    fn switching_wifi_stops_active_vpn_before_rechecking() {
+        let mut e = active();
+        let actions = e.handle(Event::Network { available: true });
+        assert_eq!(actions, vec![StopVpn, sched(0, e.generation)]);
+        assert_eq!(e.state(), CheckingServer);
     }
 
     #[test]
@@ -597,7 +608,7 @@ mod tests {
         e.handle(Event::Network { available: false });
         e.handle(Event::SetEnabled(true));
         assert_eq!(e.handle(Event::Geofence { inside: true }), vec![]);
-        assert_eq!(e.state(), CheckingServer);
+        assert_eq!(e.state(), WaitingForWifi);
         assert_eq!(
             e.handle(Event::Network { available: true }),
             vec![sched(0, e.generation)]
@@ -651,6 +662,28 @@ mod tests {
         let mut e = engine();
         assert_eq!(e.handle(Event::VpnFailed), vec![]);
         assert_eq!(e.state(), Disabled);
+    }
+
+    #[test]
+    fn retry_after_vpn_failure_waits_for_network_and_checks_dns_again() {
+        let mut e = active();
+        let old_generation = e.generation;
+        e.handle(Event::VpnFailed);
+        e.handle(Event::Network { available: false });
+        assert!(e.handle(Event::RetryVpn).is_empty());
+        assert_eq!(e.state(), WaitingForWifi);
+
+        assert_eq!(
+            e.handle(Event::Network { available: true }),
+            vec![sched(0, e.generation)]
+        );
+        let stale_actions = e.handle(Event::ProbeDone {
+            generation: old_generation,
+            ok: true,
+        });
+        assert!(stale_actions.is_empty());
+        assert_eq!(e.state(), CheckingServer);
+        assert_eq!(probe(&mut e, true)[0], StartVpn);
     }
 
     #[test]

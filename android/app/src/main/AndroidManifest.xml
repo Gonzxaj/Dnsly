@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Private DNS detection (net/PrivateDns.kt) and network monitoring (net/NetworkMonitor.kt) -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Geofencing (geo/GeofenceManager.kt) and current location (geo/LocationAccess.kt) -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -53,6 +54,9 @@
         </receiver>
         <receiver
             android:name=".core.AutomationDisableReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".core.WifiReconnectReceiver"
             android:exported="false" />
         <!-- Explicit PendingIntent only: no intent-filter, not exported. -->
         <receiver

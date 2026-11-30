@@ -58,6 +58,8 @@ Chrome/Firefox con "DNS seguro" (DoH), o apps con IPs de DNS fijas, no pasan por
   2. `NetworkCallback` dispara una sonda en cada cambio de red.
   3. Se asume que un proceso con FGS conserva acceso a red en Doze. **[verificar en dispositivo]**
 - No se asume ejecución indefinida: si Android mata el proceso, el sistema cierra el TUN y el DNS vuelve al de la red (fallo seguro). `START_STICKY` + re-evaluación del estado al reiniciar.
+- Si Android bloquea el inicio del servicio en segundo plano, Dnsly conserva la configuración y vuelve a comprobar el DNS al abrir la app. Si Android retiró el permiso de VPN, el botón de encendido permite volver a autorizarla.
+- La comprobación automática envía una consulta DNS por UDP, el transporte que usa el reenviador. En Ajustes, la prueba manual también puede comprobar TCP.
 
 ### Red local (Android 17)
 Apuntar `targetSdk` a 37 exige el nuevo permiso de red local en tiempo de ejecución para conectarse a IPs de la LAN (el Pi-hole). v1 usa `targetSdk = 36`, igual que go-data-android. Revisar al subir a 37.
@@ -90,7 +92,9 @@ Definición de fuga: una consulta que sale hacia un DNS distinto del configurado
 
 **Ventana sin DNS cuando el servidor cae con la VPN activa:** las consultas expiran hasta alcanzar el umbral de fallos. Peor caso ≈ `fail_threshold × (timeout + retry_delay)`. Con valores por defecto (3 × (2 s + 2 s)) ≈ 12 s. La detección pasiva acorta el inicio de esa ventana.
 
-**Cambio Wi-Fi → datos móviles dentro del área:** si el Pi-hole tiene IP de LAN, deja de ser alcanzable. Las sondas fallan, se cierra la VPN y se vuelve al DNS del operador. Al volver al Wi-Fi, `NetworkCallback` dispara una sonda inmediata y se reactiva.
+**Cambio Wi-Fi → datos móviles dentro del área:** al perder Wi-Fi, el motor cancela las sondas y cierra la VPN sin esperar fallos de DNS. El servicio se detiene. Android conserva una suscripción a la disponibilidad de Wi-Fi mediante un `PendingIntent` mientras el motor espera la reconexión. Al conectarse a Wi-Fi, Dnsly vincula sus sockets al Wi-Fi y programa una sonda inmediata. La VPN se activa si Pi-hole responde.
+
+Si se habilita **Verificar sin Wi-Fi** en Automatización, Dnsly también puede usar datos móviles cuando no hay Wi-Fi disponible. El cambio de red requiere una sonda exitosa antes de activar la VPN. El ajuste viene apagado.
 
 ## 4. Arquitectura Kotlin / Rust
 
@@ -127,7 +131,7 @@ Por qué esta división:
 
 ## 5. Máquina de estados
 
-Estados: `DISABLED`, `OUTSIDE_GEOFENCE`, `CHECKING_SERVER`, `DNS_ACTIVE`, `SERVER_UNAVAILABLE`, `VPN_ERROR`.
+Estados: `DISABLED`, `OUTSIDE_GEOFENCE`, `WAITING_FOR_WIFI`, `CHECKING_SERVER`, `DNS_ACTIVE`, `SERVER_UNAVAILABLE`, `VPN_ERROR`.
 
 `SERVER_UNAVAILABLE` y `WAITING_RECOVERY` del plan se fusionan: ambos significan "dentro del área, servidor caído, sondeando con backoff". Tener dos estados con el mismo comportamiento solo agrega transiciones. El dashboard muestra "Servidor no disponible — reintentando en X".
 
@@ -135,6 +139,8 @@ Estados: `DISABLED`, `OUTSIDE_GEOFENCE`, `CHECKING_SERVER`, `DNS_ACTIVE`, `SERVE
             SetEnabled(false) desde cualquier estado ──▶ DISABLED
 DISABLED ──SetEnabled(true)──▶ (fuera) OUTSIDE_GEOFENCE / (dentro) CHECKING_SERVER
 OUTSIDE ──Geofence(dentro)──▶ CHECKING_SERVER
+CHECKING / DNS_ACTIVE / SERVER_UNAVAILABLE ──sin Wi-Fi──▶ WAITING_FOR_WIFI
+WAITING_FOR_WIFI ──Wi-Fi conectado──▶ CHECKING_SERVER
 CHECKING ──1 éxito──▶ DNS_ACTIVE [StartVpn]
 CHECKING ──fail_threshold fallos──▶ SERVER_UNAVAILABLE
 DNS_ACTIVE ──fail_threshold fallos consecutivos──▶ SERVER_UNAVAILABLE [StopVpn]
@@ -149,7 +155,7 @@ Anti-oscilación:
 - Reactivar exige `recover_threshold` éxitos consecutivos (un Pi-hole que arranca puede responder de forma intermitente).
 - Sondas de recuperación con backoff exponencial acotado (`backoff_base` → `backoff_max`).
 - Cada sonda programada lleva un número de generación; resultados viejos se ignoran.
-- Sin red: se suspenden las sondas y no se cuentan fallos. Al volver la red: sonda inmediata, contadores a cero.
+- Sin Wi-Fi: se cierra la VPN, se cancelan las sondas y no se cuentan fallos. Al conectar o cambiar de Wi-Fi: sonda inmediata y contadores a cero.
 - El estado no se persiste: se re-deriva al arrancar a partir de (habilitado, dentro del área, red). Así un reinicio o la muerte del proceso no deja estados inconsistentes.
 
 ## 6. Qué pasa si…
@@ -161,7 +167,7 @@ Anti-oscilación:
 | Usuario revoca ubicación | Las geofences dejan de funcionar → se trata como fuera del área (fail-open) + notificación. |
 | Usuario revoca consentimiento VPN / otra VPN la toma | `onRevoke` → `VPN_ERROR`, notificación, sin reintento. |
 | Usuario revoca notificaciones (13+) | Sigue funcionando; el FGS no muestra notificación visible. |
-| Sin red | Sondas suspendidas, estado congelado. |
+| Sin Wi-Fi | VPN cerrada y sondas suspendidas hasta la próxima conexión Wi-Fi. |
 
 ## 7. Estructura de carpetas
 

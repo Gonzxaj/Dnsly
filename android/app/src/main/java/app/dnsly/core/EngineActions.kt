@@ -4,6 +4,7 @@ package app.dnsly.core
 enum class EngineState {
     Disabled,
     OutsideGeofence,
+    WaitingForWifi,
     CheckingServer,
     DnsActive,
     ServerUnavailable,
@@ -31,6 +32,7 @@ object EngineActions {
     fun parseState(name: String): EngineState = when (name) {
         "disabled" -> EngineState.Disabled
         "outside_geofence" -> EngineState.OutsideGeofence
+        "waiting_for_wifi" -> EngineState.WaitingForWifi
         "checking_server" -> EngineState.CheckingServer
         "dns_active" -> EngineState.DnsActive
         "server_unavailable" -> EngineState.ServerUnavailable

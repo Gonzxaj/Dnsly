@@ -1,7 +1,10 @@
 package app.dnsly.core
 
+import android.app.ForegroundServiceStartNotAllowedException
+import android.app.PendingIntent
 import android.content.Context
-import android.os.SystemClock
+import android.content.Intent
+import android.os.Build
 import android.util.Log
 import app.dnsly.data.AutomationPrefs
 import app.dnsly.data.LocationPrefs
@@ -16,7 +19,6 @@ import app.dnsly.notify.Notifier
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -66,7 +68,6 @@ object EngineDriver {
     private const val RETRY_DELAY_MS = 2_000L
     private const val BACKOFF_BASE_MS = 15_000L
     private const val BACKOFF_MAX_MS = 15 * 60_000L
-    private const val QUERY_TIMEOUT_MIN_MS = 1_000L
 
     private val engineExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "dnsly-engine") }
     private val probeExecutor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "dnsly-probe") }
@@ -76,10 +77,12 @@ object EngineDriver {
     private var monitor: NetworkMonitor? = null
 
     @Volatile private var serverConfig = ServerConfig()
-    @Volatile private var networkAvailable = true
+    @Volatile private var networkAvailable = false
 
     // Touched only on engineExecutor.
     private var probe: ScheduledFuture<*>? = null
+    private var scheduledProbe: EngineAction.ScheduleProbe? = null
+    private var retryWhenVisible = false
 
     @Volatile private var currentState = EngineState.Disabled
     private val _state = MutableStateFlow(currentState)
@@ -94,11 +97,14 @@ object EngineDriver {
     val probeStats: StateFlow<ProbeStats> = _probeStats
     private val _autoReactivate = MutableStateFlow(true)
     val autoReactivate: StateFlow<Boolean> = _autoReactivate
+    private val _allowMobile = MutableStateFlow(false)
+    val allowMobile: StateFlow<Boolean> = _allowMobile
 
-    private val lastQueryTimeout = AtomicLong(0)
+    private val _vpnErrorMessage = MutableStateFlow<String?>(null)
+    val vpnErrorMessage: StateFlow<String?> = _vpnErrorMessage
 
     /** Passed to the VPN service so expired user queries reach the engine (QueryTimeout). */
-    val forwarderListener = ForwarderListener { onQueryTimeout() }
+    val forwarderListener = ForwarderListener { postEvent(EV_QUERY_TIMEOUT) }
 
     /** Idempotent: creates the engine, the network monitor and replays the current facts. */
     @Synchronized
@@ -109,17 +115,18 @@ object EngineDriver {
         Notifier.ensureChannels(ctx)
         serverConfig = ServerPrefs.load(ctx)
         _autoReactivate.value = AutomationPrefs.autoReactivate(ctx)
+        _allowMobile.value = AutomationPrefs.allowMobile(ctx)
         val on = AutomationPrefs.enabled(ctx)
         _enabled.value = on
 
         engine = newEngine(serverConfig)
-        monitor = NetworkMonitor(ctx) { available ->
+        postEvent(EV_NETWORK, 0)
+        monitor = NetworkMonitor(ctx, _allowMobile.value) { available ->
             networkAvailable = available
             postEvent(EV_NETWORK, if (available) 1 else 0)
         }.also { it.start() }
 
         // Replay the facts so the engine re-derives its state (ARCHITECTURE §5).
-        postEvent(EV_NETWORK, if (monitor?.isAvailable() == true) 1 else 0)
         syncGeo(ctx)
         postEvent(EV_SET_ENABLED, if (on) 1 else 0)
     }
@@ -198,6 +205,18 @@ object EngineDriver {
         reloadConfig(ctx)
     }
 
+    fun setAllowMobile(allowed: Boolean) {
+        val ctx = app ?: return
+        AutomationPrefs.saveAllowMobile(ctx, allowed)
+        engineExecutor.execute {
+            _allowMobile.value = allowed
+            monitor?.setAllowMobile(allowed)
+            if (currentState == EngineState.WaitingForWifi) {
+                updateReconnectEvent(ctx, enabled = true)
+            }
+        }
+    }
+
     /** ENTER/EXIT transition reported by GeofenceReceiver. */
     fun onGeofenceInside(context: Context, inside: Boolean) {
         ensure(context)
@@ -206,17 +225,34 @@ object EngineDriver {
         refreshGeo(ctx)
     }
 
-    /** User retry after VPN_ERROR. */
-    fun retryVpn() = postEvent(EV_RETRY_VPN)
+    fun onVpnFailed(message: String) {
+        engineExecutor.execute { reportVpnFailure(message) }
+    }
 
-    /** Called by the VPN service when establish fails or the VPN is revoked. */
-    fun onVpnFailed() = postEvent(EV_VPN_FAILED)
+    fun onVpnServiceStartFailed(error: Exception) {
+        val blocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            error is ForegroundServiceStartNotAllowedException
+        val message = if (blocked) {
+            "Android bloqueó el arranque en segundo plano. Abrí Dnsly para retomar."
+        } else {
+            "No se pudo iniciar el servicio de VPN."
+        }
+        engineExecutor.execute { reportVpnFailure(message, backgroundStartBlocked = blocked) }
+    }
 
-    /** Passive signal from the forwarder; throttled, the engine ignores it unless DNS is active. */
-    private fun onQueryTimeout() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastQueryTimeout.getAndSet(now) < QUERY_TIMEOUT_MIN_MS) return
-        postEvent(EV_QUERY_TIMEOUT)
+    fun onAppResumed() {
+        engineExecutor.execute {
+            if (retryWhenVisible && currentState == EngineState.VpnError) {
+                dispatch(EV_RETRY_VPN, 0, 0)
+            }
+        }
+    }
+
+    private fun reportVpnFailure(message: String, backgroundStartBlocked: Boolean = false) {
+        if (currentState != EngineState.DnsActive) return
+        _vpnErrorMessage.value = message
+        retryWhenVisible = backgroundStartBlocked
+        dispatch(EV_VPN_FAILED, 0, 0)
     }
 
     /** Whether the engine currently wants the VPN up (used by the service on (re)start). */
@@ -229,6 +265,7 @@ object EngineDriver {
             val ctx = app ?: return@execute
             serverConfig = ServerPrefs.load(ctx)
             cancelProbe()
+            if (vpnWanted()) stopVpn()
             NativeCore.engineFree(engine)
             engine = newEngine(serverConfig)
             postEvent(EV_NETWORK, if (networkAvailable) 1 else 0)
@@ -260,6 +297,10 @@ object EngineDriver {
         val actions = EngineActions.parse(NativeCore.engineHandle(h, event, p1, p2))
         val previous = currentState
         currentState = EngineActions.parseState(NativeCore.engineState(h))
+        if (currentState != EngineState.VpnError) {
+            retryWhenVisible = false
+            _vpnErrorMessage.value = null
+        }
         _state.value = currentState
         debugLog(TAG, "event=$event state=$previous->$currentState actions=$actions")
         if (currentState != previous) onStateChanged(previous, currentState)
@@ -284,8 +325,7 @@ object EngineDriver {
             vpnControl().startVpn()
         } catch (e: Exception) {
             Log.w(TAG, "startForegroundService failed", e)
-            // Background-start restriction or missing consent: the engine decides (VPN_ERROR).
-            postEvent(EV_VPN_FAILED)
+            onVpnServiceStartFailed(e)
         }
     }
 
@@ -304,9 +344,11 @@ object EngineDriver {
     }
 
     private fun scheduleProbe(action: EngineAction.ScheduleProbe) {
-        probe?.cancel(false)
+        cancelProbe()
+        scheduledProbe = action
+        val cfg = serverConfig
         probe = probeExecutor.schedule(
-            { runProbe(action.generation) },
+            { runProbe(action, cfg) },
             action.delayMs,
             TimeUnit.MILLISECONDS,
         )
@@ -318,38 +360,53 @@ object EngineDriver {
     private fun cancelProbe() {
         probe?.cancel(false)
         probe = null
+        scheduledProbe = null
     }
 
-    private fun runProbe(generation: Long) {
-        val cfg = serverConfig
+    private fun runProbe(action: EngineAction.ScheduleProbe, cfg: ServerConfig) {
         val result = try {
-            NativeCore.probe(cfg.address, cfg.port, cfg.tcp, cfg.domain, cfg.timeoutS * 1000)
+            // The tunnel forwards DNS over UDP. The manual test can also check TCP.
+            NativeCore.probe(cfg.address, cfg.port, false, cfg.domain, cfg.timeoutS * 1000)
         } catch (e: Exception) {
             ProbeResult.Failed(e.message ?: "probe failed")
         }
-        if (result is ProbeResult.Failed) {
-            Log.d(TAG, "DNS health check failed: ${result.reason}")
+        engineExecutor.execute {
+            // A rebuilt Rust engine can reuse a generation number from the previous engine.
+            if (scheduledProbe !== action) return@execute
+            val ok = result is ProbeResult.Ok
+            if (result is ProbeResult.Failed) Log.d(TAG, "DNS health check failed: ${result.reason}")
+            _probeStats.update { stats ->
+                stats.copy(
+                    lastCheckAtMs = System.currentTimeMillis(),
+                    rttMs = when (result) {
+                        is ProbeResult.Ok -> stats.rttMs?.let { it * 0.7 + result.rttMs * 0.3 } ?: result.rttMs
+                        is ProbeResult.Failed -> stats.rttMs
+                    },
+                )
+            }
+            dispatch(EV_PROBE_DONE, action.generation, if (ok) 1 else 0)
         }
-        _probeStats.update { s ->
-            s.copy(
-                lastCheckAtMs = System.currentTimeMillis(),
-                rttMs = when (result) {
-                    is ProbeResult.Ok -> s.rttMs?.let { it * 0.7 + result.rttMs * 0.3 } ?: result.rttMs
-                    is ProbeResult.Failed -> s.rttMs
-                },
-            )
-        }
-        postEvent(EV_PROBE_DONE, generation, if (result is ProbeResult.Ok) 1 else 0)
+    }
+
+    private fun updateReconnectEvent(ctx: Context, enabled: Boolean) {
+        val reconnectEvent = PendingIntent.getBroadcast(
+            ctx, 0, Intent(ctx, WifiReconnectReceiver::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        monitor?.setReconnectEvent(reconnectEvent, enabled, includeMobile = _allowMobile.value)
     }
 
     private fun onStateChanged(previous: EngineState, now: EngineState) {
         val ctx = app ?: return
+        val waitingForWifi = now == EngineState.WaitingForWifi
+        if (waitingForWifi || previous == EngineState.WaitingForWifi) {
+            updateReconnectEvent(ctx, enabled = waitingForWifi)
+        }
         recordHistoryTransition(ctx, previous, now)
         when (now) {
             EngineState.ServerUnavailable ->
                 Notifier.postEvent(ctx, "Servidor DNS no disponible", "Dnsly usa el DNS de la red y sigue reintentando.")
             EngineState.VpnError ->
-                Notifier.postEvent(ctx, "Error de VPN", "No se pudo mantener la VPN local de DNS. Abrí Dnsly para reintentar.")
+                Notifier.postEvent(ctx, "Error de VPN", _vpnErrorMessage.value ?: "Abrí Dnsly para reintentar.")
             else -> Unit
         }
     }

@@ -50,6 +50,10 @@ object Notifier {
         nm.notify(EVENT_NOTIFICATION_ID, base(ctx, CHANNEL_EVENTS).setContentTitle(title).setContentText(text).build())
     }
 
+    fun clearEvent(ctx: Context) {
+        ctx.getSystemService(NotificationManager::class.java).cancel(EVENT_NOTIFICATION_ID)
+    }
+
     private fun base(ctx: Context, channel: String): Notification.Builder {
         val app = ctx.applicationContext
         check(app is NotificationContentIntent) { "Application must implement NotificationContentIntent" }

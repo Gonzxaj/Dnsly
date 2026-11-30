@@ -13,15 +13,6 @@ import app.dnsly.data.ServerPrefs
 import app.dnsly.debugLog
 import app.dnsly.notify.Notifier
 import java.util.concurrent.Executors
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-
-sealed interface VpnStatus {
-    data object Stopped : VpnStatus
-    data object Starting : VpnStatus
-    data object Running : VpnStatus
-    data class Error(val message: String) : VpnStatus
-}
 
 /**
  * DNS-only local VPN (ARCHITECTURE §1): routes only the virtual DNS addresses into the TUN and
@@ -50,8 +41,6 @@ class DnslyVpnService : VpnService() {
         private const val CLIENT_V6 = "fd00:111:222::2"
         private const val DNS_V6 = "fd00:111:222::1"
 
-        private val _status = MutableStateFlow<VpnStatus>(VpnStatus.Stopped)
-        val status: StateFlow<VpnStatus> = _status
     }
 
     // Start/stop run in order on one thread; `forwarder` is only touched there.
@@ -67,8 +56,8 @@ class DnslyVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             debugLog(TAG, "service ACTION_STOP")
-            worker.execute { shutdown(VpnStatus.Stopped) }
-            return START_STICKY
+            worker.execute { shutdown(startId) }
+            return START_NOT_STICKY
         }
         debugLog(TAG, "service onStartCommand wanted=${EngineDriver.vpnWanted()}")
         // Must happen promptly after startForegroundService; the system kills the app otherwise.
@@ -78,20 +67,23 @@ class DnslyVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = Notifier.vpnNotification(this, stop)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not start VPN foreground notification", e)
+            EngineDriver.onVpnServiceStartFailed(e)
+            worker.execute { shutdown(startId) }
+            return START_NOT_STICKY
         }
         worker.execute {
             when {
                 forwarder != 0L -> Unit // already running: a repeated StartVpn is a no-op
-                EngineDriver.vpnWanted() -> startVpn()
-                else -> shutdown(VpnStatus.Stopped)
+                EngineDriver.vpnWanted() -> startVpn(startId)
+                else -> shutdown(startId)
             }
         }
         return START_STICKY
@@ -101,26 +93,24 @@ class DnslyVpnService : VpnService() {
         Log.w(TAG, "service onRevoke")
         worker.execute {
             // The system took the VPN away (another VPN, revoked consent): the engine must know.
-            EngineDriver.onVpnFailed()
-            shutdown(VpnStatus.Error("Otra VPN tomó el control o se quitó el permiso de VPN"))
+            stopForwarder()
+            EngineDriver.onVpnFailed("Android retiró el permiso de VPN. Volvé a autorizar Dnsly.")
+            stopSelf()
         }
     }
 
     override fun onDestroy() {
         debugLog(TAG, "service onDestroy forwarder=$forwarder")
-        // Only if still running: after shutdown() the status is already final, and a newer
-        // instance may have started meanwhile.
-        worker.execute { if (forwarder != 0L) shutdown(VpnStatus.Stopped) }
+        worker.execute { stopForwarder() }
         worker.shutdown()
         super.onDestroy()
     }
 
-    private fun startVpn() {
-        _status.value = VpnStatus.Starting
+    private fun startVpn(startId: Int) {
         val cfg = ServerPrefs.load(this)
         if (!cfg.isConfigured) {
-            EngineDriver.onVpnFailed()
-            return shutdown(VpnStatus.Error("Configurá el servidor DNS"))
+            EngineDriver.onVpnFailed("Configurá el servidor DNS.")
+            return shutdown(startId)
         }
 
         val pfd = try {
@@ -140,10 +130,12 @@ class DnslyVpnService : VpnService() {
                 .establish()
         } catch (e: Exception) {
             Log.w(TAG, "establish() threw", e)
-            null
-        } ?: run {
-            EngineDriver.onVpnFailed()
-            return shutdown(VpnStatus.Error("No se pudo iniciar la VPN. ¿Hay otra VPN siempre activa?"))
+            EngineDriver.onVpnFailed("Android no pudo crear el túnel VPN.")
+            return shutdown(startId)
+        }
+        if (pfd == null) {
+            EngineDriver.onVpnFailed("Android no autorizó el túnel. Tocá el botón de encendido para volver a autorizar Dnsly.")
+            return shutdown(startId)
         }
 
         val handle = NativeCore.forwarderStart(
@@ -154,11 +146,11 @@ class DnslyVpnService : VpnService() {
             EngineDriver.forwarderListener,
         )
         if (handle == 0L) {
-            EngineDriver.onVpnFailed()
-            return shutdown(VpnStatus.Error("Dirección del servidor inválida: ${cfg.address}"))
+            EngineDriver.onVpnFailed("No se pudo iniciar el reenviador hacia ${cfg.address}.")
+            return shutdown(startId)
         }
         forwarder = handle
-        _status.value = VpnStatus.Running
+        if (EngineDriver.vpnWanted()) Notifier.clearEvent(this)
         debugLog(TAG, "vpn running forwarder=$handle")
     }
 
@@ -170,9 +162,9 @@ class DnslyVpnService : VpnService() {
         }
     }
 
-    private fun shutdown(final: VpnStatus) {
+    private fun shutdown(startId: Int) {
         stopForwarder()
-        _status.value = final
-        stopSelf()
+        // A delayed shutdown must not stop a newer start command.
+        stopSelf(startId)
     }
 }

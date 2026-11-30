@@ -87,7 +87,7 @@ fun ServerScreen(initial: ServerConfig, onSave: (ServerConfig) -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Field("Puerto", port, { port = it }, KeyboardType.Number, portNum == null, Modifier.weight(1f))
             Column(Modifier.weight(1f)) {
-                Caption("Protocolo")
+                Caption("Protocolo de prueba manual")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GreenChip("UDP", !tcp) { tcp = false }
                     GreenChip("TCP", tcp) { tcp = true }
@@ -133,16 +133,23 @@ fun ServerScreen(initial: ServerConfig, onSave: (ServerConfig) -> Unit) {
     result?.let { Text(it, style = MaterialTheme.typography.bodyLarge, color = if (resultOk) Palette.green else Palette.orange) }
 }
 
-/** Real switches (Etapa 6): both persist through [EngineDriver]/AutomationPrefs. */
 @Composable
 fun AutomationScreen(
     enabled: Boolean,
     autoReactivate: Boolean,
+    allowMobile: Boolean,
     onEnabled: (Boolean) -> Unit,
     onAutoReactivate: (Boolean) -> Unit,
+    onAllowMobile: (Boolean) -> Unit,
 ) {
     SwitchCard("Activación automática", "Activa el DNS al cumplirse las condiciones", enabled, onEnabled)
     SwitchCard("Reactivación automática", "Vuelve a activarlo cuando el servidor se recupera", autoReactivate, onAutoReactivate)
+    SwitchCard(
+        "Verificar sin Wi-Fi",
+        "Usa datos móviles para comprobar el servidor DNS cuando no hay Wi-Fi",
+        allowMobile,
+        onAllowMobile,
+    )
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Ic.Info, Palette.muted, 20.dp)

@@ -22,4 +22,9 @@ object AutomationPrefs {
     fun saveAutoReactivate(ctx: Context, autoReactivate: Boolean) {
         prefs(ctx).edit().putBoolean("autoReactivate", autoReactivate).apply()
     }
+    fun allowMobile(ctx: Context): Boolean = prefs(ctx).getBoolean("allowMobile", false)
+
+    fun saveAllowMobile(ctx: Context, allowed: Boolean) {
+        prefs(ctx).edit().putBoolean("allowMobile", allowed).apply()
+    }
 }

@@ -51,8 +51,6 @@ import app.dnsly.core.EngineState
 import app.dnsly.data.ServerConfig
 import app.dnsly.data.ServerPrefs
 import app.dnsly.net.privateDnsStrict
-import app.dnsly.service.DnslyVpnService
-import app.dnsly.service.VpnStatus
 import kotlinx.coroutines.delay
 
 enum class Screen(val title: String, val parent: Screen? = null) {
@@ -79,6 +77,7 @@ fun App() {
     val engineState by EngineDriver.state.collectAsState()
     val automationOn by EngineDriver.enabled.collectAsState()
     val autoReactivate by EngineDriver.autoReactivate.collectAsState()
+    val allowMobile by EngineDriver.allowMobile.collectAsState()
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == Activity.RESULT_OK) EngineDriver.setEnabled(true)
     }
@@ -110,7 +109,7 @@ fun App() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             when (screen) {
-                Screen.Dashboard -> DashboardPanel(server, engineState) { screen = Screen.Server }
+                Screen.Dashboard -> DashboardPanel(server, engineState, allowMobile) { screen = Screen.Server }
                 Screen.History -> HistoryScreen()
                 Screen.Location -> LocationScreen()
                 Screen.Settings -> SettingsScreen(
@@ -127,8 +126,10 @@ fun App() {
                 Screen.Automation -> AutomationScreen(
                     enabled = automationOn,
                     autoReactivate = autoReactivate,
+                    allowMobile = allowMobile,
                     onEnabled = { on -> if (on) enableAutomation() else EngineDriver.setEnabled(false) },
                     onAutoReactivate = EngineDriver::setAutoReactivate,
+                    onAllowMobile = EngineDriver::setAllowMobile,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -140,7 +141,7 @@ fun App() {
             // Etapa 4: the power button is the automation switch; the engine drives the VPN.
             onPower = {
                 when {
-                    engineState == EngineState.VpnError -> EngineDriver.retryVpn()
+                    engineState == EngineState.VpnError -> enableAutomation()
                     automationOn -> EngineDriver.setEnabled(false)
                     else -> enableAutomation()
                 }
@@ -154,9 +155,9 @@ fun App() {
  * tabs do not recompose every second (and the private-DNS callback is not registered either).
  */
 @Composable
-private fun DashboardPanel(server: ServerConfig, engineState: EngineState, onOpenServer: () -> Unit) {
+private fun DashboardPanel(server: ServerConfig, engineState: EngineState, allowMobile: Boolean, onOpenServer: () -> Unit) {
     val ctx = LocalContext.current
-    val vpn by DnslyVpnService.status.collectAsState()
+    val vpnError by EngineDriver.vpnErrorMessage.collectAsState()
     val strict by remember { privateDnsStrict(ctx.applicationContext) }.collectAsState(false)
     val inside by EngineDriver.insideArea.collectAsState()
     val geo by EngineDriver.geo.collectAsState()
@@ -170,12 +171,16 @@ private fun DashboardPanel(server: ServerConfig, engineState: EngineState, onOpe
     }
     val (state, subtitle) = when (engineState) {
         EngineState.DnsActive -> DnsState.DnsActive to DnsState.DnsActive.subtitle
+        EngineState.WaitingForWifi -> {
+            val waiting = if (allowMobile) DnsState.WaitingForNetwork else DnsState.WaitingForWifi
+            waiting to waiting.subtitle
+        }
         EngineState.CheckingServer -> DnsState.CheckingServer to "Probando el servidor DNS"
         EngineState.ServerUnavailable ->
             DnsState.ServerUnavailable to "Usando el DNS de la red · reintentando"
         EngineState.OutsideGeofence -> DnsState.OutsideGeofence to "Usando el DNS de la red"
         EngineState.VpnError ->
-            DnsState.VpnError to ((vpn as? VpnStatus.Error)?.message ?: DnsState.VpnError.subtitle)
+            DnsState.VpnError to (vpnError ?: DnsState.VpnError.subtitle)
         EngineState.Disabled -> DnsState.Disabled to "La automatización está apagada"
     }
     DashboardScreen(
